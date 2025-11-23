@@ -29,8 +29,10 @@ class Config:
     # Strategy parameters
     MA_LENGTH = int(os.getenv('MA_LENGTH', '10'))
     STD_MULT = float(os.getenv('STD_MULT', '1.0'))
-    TP_POINTS = float(os.getenv('TP_POINTS', '2.0'))
-    SL_POINTS = float(os.getenv('SL_POINTS', '1.25'))
+
+    # Risk management
+    ATR_SL_MULTIPLIER = float(os.getenv('ATR_SL_MULTIPLIER', '1.5'))
+    RISK_REWARD_RATIO = float(os.getenv('RISK_REWARD_RATIO', '2.0'))
 
     # Touch mode: 'wick' or 'close'
     TOUCH_MODE = os.getenv('TOUCH_MODE', 'wick').lower()
@@ -231,6 +233,7 @@ class StrategyCalculator:
         # Prepare signal data
         signal_data = {
             'entry': float(curr['close']),
+            'atr': float(curr['atr']),
             'ma': float(curr['ma']),
             'upper': float(curr['upper']),
             'lower': float(curr['lower']),
@@ -269,17 +272,29 @@ class TelegramNotifier:
     def send_signal(symbol: str, signal_type: str, signal_data: Dict):
         """Format and send trading signal"""
         entry = signal_data['entry']
+        atr = signal_data['atr']
+
+        # Calculate stop loss buffered with ATR
+        atr_buffer = atr * Config.ATR_SL_MULTIPLIER
 
         if signal_type == 'LONG':
-            tp = entry + Config.TP_POINTS
-            sl = entry - Config.SL_POINTS
+            sl = entry - atr_buffer
+            # Calculate take profit based on risk:reward ratio
+            risk = entry - sl
+            tp = entry + (risk * Config.RISK_REWARD_RATIO)
             emoji = "🟢"
         else:  # SHORT
-            tp = entry - Config.TP_POINTS
-            sl = entry + Config.SL_POINTS
+            sl = entry + atr_buffer
+            # Calculate take profit based on risk:reward ratio
+            risk = sl - entry
+            tp = entry - (risk * Config.RISK_REWARD_RATIO)
             emoji = "🔴"
 
         timestamp = signal_data['timestamp'].strftime('%Y-%m-%d %H:%M:%S')
+
+        # Calculate risk and reward in points
+        risk_points = abs(entry - sl)
+        reward_points = abs(tp - entry)
 
         message = f"""
 {emoji} <b>{signal_type} SIGNAL</b> {emoji}
@@ -289,10 +304,12 @@ class TelegramNotifier:
 <b>Take Profit:</b> {tp:.8f}
 <b>Stop Loss:</b> {sl:.8f}
 
+<b>ATR:</b> {atr:.8f}
+<b>Risk:</b> {risk_points:.8f} ({Config.ATR_SL_MULTIPLIER}x ATR)
+<b>Reward:</b> {reward_points:.8f} (RR 1:{Config.RISK_REWARD_RATIO})
+
 <b>Time:</b> {timestamp}
 <b>MA:</b> {signal_data['ma']:.8f}
-<b>Upper Band:</b> {signal_data['upper']:.8f}
-<b>Lower Band:</b> {signal_data['lower']:.8f}
 """
 
         TelegramNotifier.send_message(message.strip())
@@ -354,25 +371,28 @@ class CryptoScanner:
         print(f"Scan Interval: {Config.SCAN_INTERVAL} seconds")
         print(f"MA Length: {Config.MA_LENGTH}")
         print(f"Touch Mode: {Config.TOUCH_MODE}")
+        print(f"ATR SL Multiplier: {Config.ATR_SL_MULTIPLIER}x")
+        print(f"Risk:Reward Ratio: 1:{Config.RISK_REWARD_RATIO}")
         print(f"Momentum Filter: {Config.USE_MOMENTUM_FILTER}")
         print("=" * 60)
         print("\nScanner started. Press Ctrl+C to stop.\n")
 
         while True:
             try:
-                start_time = time.time()
+                scan_start_time = time.time()
 
                 # Scan all pairs
                 asyncio.run(self.scan_all_pairs())
 
-                # Calculate sleep time
-                elapsed = time.time() - start_time
-                sleep_time = max(0, Config.SCAN_INTERVAL - elapsed)
+                # Calculate elapsed time for scanning
+                scan_elapsed = time.time() - scan_start_time
 
+                # Always wait for the full scan interval after completing the scan
                 print(
-                    f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Scan completed in {elapsed:.2f}s. Next scan in {sleep_time:.2f}s")
+                    f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ✓ Scan completed in {scan_elapsed:.2f}s. Waiting {Config.SCAN_INTERVAL}s before next scan...")
 
-                time.sleep(sleep_time)
+                # Sleep for the configured interval (regardless of scan duration)
+                time.sleep(Config.SCAN_INTERVAL)
 
             except KeyboardInterrupt:
                 print("\n\nScanner stopped by user.")
